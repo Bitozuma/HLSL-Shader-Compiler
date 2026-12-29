@@ -1,0 +1,133 @@
+@using System.IO
+@using System.IO.Compression
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.JSInterop
+@using ShadowDusk.Core
+@using ShadowDusk.Wasm
+@inject IJSRuntime JS
+
+<h1>FNA shader compiler</h1>
+<p>Pick one or more <code>.fx</code> files. They are compiled on your device and never uploaded.</p>
+
+<InputFile OnChange="CompileAll" multiple disabled="@busy" />
+
+@if (status != "")
+{
+    <p role="status">@status</p>
+}
+
+@if (items.Count(i => i.Fxb != null) > 1 && !busy)
+{
+    <button @onclick="DownloadZip">Download all (.zip)</button>
+}
+
+@foreach (var item in items)
+{
+    <section>
+        <h2>@item.Name</h2>
+        @if (item.Fxb != null)
+        {
+            <p>Compiled</p>
+            <button @onclick='() => Save(item.Stem + ".xnb", item.Xnb!)'>.xnb</button>
+            <button @onclick='() => Save(item.Stem + ".fxb", item.Fxb!)'>.fxb</button>
+        }
+        else
+        {
+            <p class="bad">Failed</p>
+        }
+        @if (item.Messages != "")
+        {
+            <pre>@item.Messages</pre>
+        }
+    </section>
+}
+
+@code {
+    private record Item(string Name, string Stem, byte[]? Fxb, byte[]? Xnb, string Messages);
+
+    private readonly WasmShaderCompiler compiler = new();
+    private readonly List<Item> items = new();
+    private bool busy;
+    private string status = "";
+
+    private async Task CompileAll(InputFileChangeEventArgs e)
+    {
+        busy = true;
+        items.Clear();
+        try
+        {
+            var files = e.GetMultipleFiles(100);
+            var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int n = 0; n < files.Count; n++)
+            {
+                status = $"Compiling {n + 1} of {files.Count}: {files[n].Name}";
+                StateHasChanged();
+                await Task.Delay(30); // let the page repaint
+
+                // Two picked files can share a name, so number the repeats.
+                string baseName = Path.GetFileNameWithoutExtension(files[n].Name);
+                string stem = baseName;
+                for (int k = 2; !used.Add(stem); k++) stem = $"{baseName}_{k}";
+
+                items.Add(await CompileOne(files[n], stem));
+            }
+            status = $"Done: {items.Count(i => i.Fxb != null)} of {items.Count} compiled.";
+        }
+        catch (Exception ex)
+        {
+            status = "Stopped: " + ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    // One bad file must not stop the rest of the batch.
+    private async Task<Item> CompileOne(IBrowserFile file, string stem)
+    {
+        try
+        {
+            using var reader = new StreamReader(file.OpenReadStream(2_000_000));
+            string source = await reader.ReadToEndAsync();
+            var result = await compiler.CompileAsync(source, new CompilerOptions
+            {
+                Target = PlatformTarget.Fna,
+                SourceFileName = file.Name,
+            });
+            if (result.IsFailure)
+                return new(file.Name, stem, null, null,
+                    string.Join("\n", result.Error.Select(x => x.FxcFormattedMessage)));
+
+            return new(file.Name, stem, result.Value.Data, result.Value.ToXnb(),
+                string.Join("\n", result.Value.Warnings.Select(x => x.FxcFormattedMessage)));
+        }
+        catch (Exception ex)
+        {
+            return new(file.Name, stem, null, null, ex.Message);
+        }
+    }
+
+    private async Task Save(string name, byte[] data) =>
+        await JS.InvokeVoidAsync("saveFile", name, Convert.ToBase64String(data));
+
+    private async Task DownloadZip()
+    {
+        using var memory = new MemoryStream();
+        using (var zip = new ZipArchive(memory, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            foreach (var item in items.Where(i => i.Fxb != null))
+            {
+                Add(zip, item.Stem + ".xnb", item.Xnb!);
+                Add(zip, item.Stem + ".fxb", item.Fxb!);
+            }
+        }
+        await Save("shaders.zip", memory.ToArray());
+    }
+
+    private static void Add(ZipArchive zip, string name, byte[] data)
+    {
+        using var stream = zip.CreateEntry(name).Open();
+        stream.Write(data);
+    }
+}
