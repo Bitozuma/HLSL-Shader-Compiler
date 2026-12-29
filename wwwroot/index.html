@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FNA shader compiler</title>
+  <base href="/">
+  <style>
+    :root { color-scheme: light dark; }
+    body { font-family: system-ui, sans-serif; max-width: 640px; margin: 0 auto; padding: 16px; }
+    input, button { font-size: 1rem; padding: 8px 12px; margin: 4px 4px 4px 0; max-width: 100%; }
+    section { border: 1px solid #8886; border-radius: 8px; padding: 0 12px 8px; margin: 12px 0; }
+    h2 { font-size: 1rem; overflow-wrap: anywhere; }
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .8rem; }
+    .bad { color: #d33; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <div id="app">Loading the compiler...</div>
+  <script>
+    function saveFile(name, base64) {
+      const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+      const url = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    }
+  </script>
+  <script src="_framework/blazor.webassembly.js"></script>
+</body>
+</html>
