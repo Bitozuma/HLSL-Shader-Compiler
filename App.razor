@@ -7,7 +7,7 @@
 @inject IJSRuntime JS
 
 <h1>FNA shader compiler</h1>
-<p>Pick one or more <code>.fx</code> files. They are compiled on your device and never uploaded.</p>
+<p>Pick one or more <code>.fx</code> files to compile, or <code>.xnb</code> / <code>.fxb</code> files to convert. Everything happens on your device.</p>
 
 <InputFile OnChange="CompileAll" multiple disabled="@busy" />
 
@@ -27,7 +27,8 @@
         <h2>@item.Name</h2>
         @if (item.Fxb != null)
         {
-            <p>Compiled</p>
+            <p>Ready</p>
+            <button @onclick='() => Save(item.Stem + ".fxc", item.Fxb!)'>.fxc</button>
             <button @onclick='() => Save(item.Stem + ".xnb", item.Xnb!)'>.xnb</button>
             <button @onclick='() => Save(item.Stem + ".fxb", item.Fxb!)'>.fxb</button>
         }
@@ -71,7 +72,7 @@
 
                 items.Add(await CompileOne(files[n], stem));
             }
-            status = $"Done: {items.Count(i => i.Fxb != null)} of {items.Count} compiled.";
+            status = $"Done: {items.Count(i => i.Fxb != null)} of {items.Count} ready.";
         }
         catch (Exception ex)
         {
@@ -88,6 +89,10 @@
     {
         try
         {
+            string extension = Path.GetExtension(file.Name).ToLowerInvariant();
+            if (extension is ".xnb" or ".fxb")
+                return await Convert(file, stem, extension);
+
             using var reader = new StreamReader(file.OpenReadStream(2_000_000));
             string source = await reader.ReadToEndAsync();
             var result = await compiler.CompileAsync(source, new CompilerOptions
@@ -108,8 +113,49 @@
         }
     }
 
+    // No compiling here: .fxc and .fxb are the same bytes, and .xnb is those bytes behind a header.
+    private static async Task<Item> Convert(IBrowserFile file, string stem, string extension)
+    {
+        using var memory = new MemoryStream();
+        await file.OpenReadStream(2_000_000).CopyToAsync(memory);
+        byte[] input = memory.ToArray();
+        byte[] effect = extension == ".xnb" ? Unwrap(input) : input;
+
+        if (!IsEffect(effect))
+            throw new InvalidDataException("This is not a compiled FNA/XNA effect.");
+
+        byte[] xnb = extension == ".xnb" ? input : XnbWriter.Wrap(effect, PlatformTarget.Fna);
+        return new(file.Name, stem, effect, xnb, "");
+    }
+
+    // fx_2_0 starts 01 09 FF FE. XNA's own builds put a CF 0B F0 BC header in front.
+    private static bool IsEffect(byte[] data) =>
+        data.Length > 8 &&
+        (data.AsSpan(0, 4).SequenceEqual(new byte[] { 0x01, 0x09, 0xFF, 0xFE }) ||
+         data.AsSpan(0, 4).SequenceEqual(new byte[] { 0xCF, 0x0B, 0xF0, 0xBC }));
+
+    private static byte[] Unwrap(byte[] xnb)
+    {
+        using var reader = new BinaryReader(new MemoryStream(xnb));
+        if (xnb.Length < 10 || !reader.ReadBytes(3).AsSpan().SequenceEqual("XNB"u8))
+            throw new InvalidDataException("This is not an XNB file.");
+        reader.ReadBytes(2); // platform, version
+        if ((reader.ReadByte() & 0xC0) != 0)
+            throw new InvalidDataException("This XNB is compressed, which is not supported.");
+        reader.ReadInt32(); // file size
+
+        for (int i = reader.Read7BitEncodedInt(); i > 0; i--)
+        {
+            reader.ReadString(); // reader name
+            reader.ReadInt32();  // reader version
+        }
+        reader.Read7BitEncodedInt(); // shared resources
+        reader.Read7BitEncodedInt(); // type id
+        return reader.ReadBytes(reader.ReadInt32());
+    }
+
     private async Task Save(string name, byte[] data) =>
-        await JS.InvokeVoidAsync("saveFile", name, Convert.ToBase64String(data));
+        await JS.InvokeVoidAsync("saveFile", name, System.Convert.ToBase64String(data));
 
     private async Task DownloadZip()
     {
@@ -118,6 +164,7 @@
         {
             foreach (var item in items.Where(i => i.Fxb != null))
             {
+                Add(zip, item.Stem + ".fxc", item.Fxb!);
                 Add(zip, item.Stem + ".xnb", item.Xnb!);
                 Add(zip, item.Stem + ".fxb", item.Fxb!);
             }
